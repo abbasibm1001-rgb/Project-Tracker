@@ -1,0 +1,6 @@
+#app{padding-top:max(16px,env(safe-area-inset-top));padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right));padding-bottom:max(96px,env(safe-area-inset-bottom))}
+#install{position:fixed;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));z-index:40;background:#1a2233;color:#fff;border-radius:14px;padding:12px 14px;display:flex;gap:10px;align-items:center;box-shadow:0 8px 28px rgba(0,0,0,.3);font-size:14px;max-width:520px;margin:0 auto}
+#install span{flex:1}
+#install button{border:0;border-radius:9px;padding:8px 14px;font-weight:600;min-height:38px}
+#install .go{background:#fff;color:#1a2233}
+#install .no{background:transparent;color:#c5cbd8}
