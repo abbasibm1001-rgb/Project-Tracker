@@ -152,6 +152,7 @@ h2{font-size:15px;margin:0 0 10px;font-weight:700}
 .row-card.s2{border-inline-start-color:var(--late)}
 .row-card.s1{border-inline-start-color:var(--soon)}
 .row-card.done{border-inline-start-color:var(--ok)}
+.row-card.ok{border-color:var(--ok);background:var(--ok-bg);border-inline-start-width:5px}
 .row-card.bad{border-color:var(--late);background:var(--late-bg);border-inline-start-width:5px}
 .in.bad{border-color:var(--late);background:var(--card);color:var(--late);font-weight:700}
 .rc-top{display:flex;gap:8px;align-items:center}
@@ -210,7 +211,7 @@ const TITLES=['','Data received for pricing','Prequalification','Quotation','Sub
 const okCode=c=>c==='A'||c==='B';
 const num=v=>Number(v)||0;
 const itemDone=it=>it.st==='all';
-const TNAME={adv:'Advance',bd:'Before delivery',ad:'After delivery',other:'Payment'};
+const TNAME={adv:'Advance',bd:'Before delivery',ad:'After delivery',atc:'After T&C',other:'Payment'};
 
 /* ---------- data shape ---------- */
 function norm(p){
@@ -219,7 +220,7 @@ function norm(p){
   o.preq={na:op.na===true||op.status==='na'};
   o.preqs=Array.isArray(p.preqs)?p.preqs:((op.status==='submitted'||op.status==='replied')?[{id:'q'+uid(),date:op.date||'',due:'',status:op.status==='replied'?'replied':'pending',replyDate:op.replyDate||'',code:op.code||'',note:op.note||''}]:[]);
   o.quote=Object.assign({submitted:false,date:'',price:0,materials:''},p.quote);
-  o.po=Object.assign({received:false,date:'',number:'',value:0,adv:0,bd:0,ad:0,warranty:'',terms:''},p.po);
+  o.po=Object.assign({received:false,date:'',number:'',value:0,adv:0,bd:0,ad:0,atc:0,warranty:'',terms:''},p.po);
   o.tc=Object.assign({need:'yes',done:false,date:'',note:''},p.tc);
   if(p.v!==2){
     if(p.terms&&!o.po.terms)o.po.terms=p.terms;
@@ -256,12 +257,24 @@ const profitOf=q=>num(q.price)*num(q.profitPct)/100;
 const projProfit=p=>{const q=finalQuote(p);return q?profitOf(q):0};
 function projValue(p){if(num(p.po.value)>0)return num(p.po.value);const q=finalQuote(p);if(q&&num(q.price)>0)return num(q.price);return payStats(p).base}
 function payExpected(p,y){
-  const k=y.type;if(k!=='adv'&&k!=='bd'&&k!=='ad')return null;
+  const k=y.type;if(k!=='adv'&&k!=='bd'&&k!=='ad'&&k!=='atc')return null;
   const pct=num(p.po[k]),base=payStats(p).base;
   if(!(pct>0)||!(base>0))return null;
   return {pct,amount:Math.round(base*pct)/100};
 }
-function payBad(p,y){const e=payExpected(p,y);return e&&num(y.amount)>0&&Math.abs(num(y.amount)-e.amount)>0.5?e:null}
+/* all payments of the same type are checked together: several instalments that add up to the agreed amount are fine */
+function payGroup(p,y){const g=p.pays.filter(x=>x.type===y.type&&num(x.amount)>0);return {list:g,sum:g.reduce((t,x)=>t+num(x.amount),0)}}
+function payBad(p,y){
+  const e=payExpected(p,y);if(!e||!(num(y.amount)>0))return null;
+  const g=payGroup(p,y);
+  if(Math.abs(g.sum-e.amount)<=0.5)return null;
+  return Object.assign({sum:g.sum,count:g.list.length,left:e.amount-g.sum,first:g.list[0]&&g.list[0].id===y.id},e);
+}
+function payOk(p,y){
+  const e=payExpected(p,y);if(!e||!(num(y.amount)>0))return null;
+  const g=payGroup(p,y);
+  return Math.abs(g.sum-e.amount)<=0.5?Object.assign({sum:g.sum,count:g.list.length},e):null;
+}
 function alertsFor(p){
   const a=[];const add=(sev,text,days,ref,stage)=>a.push({sev,text,days,ref,stage});
   [[p.preq.na?[]:p.preqs,'Prequalification #',2],[p.submittals,'Submittal #',4]].forEach(g=>g[0].forEach((s,i)=>{
@@ -288,7 +301,7 @@ function alertsFor(p){
   });
   p.pays.forEach(y=>{
     const bd=payBad(p,y);
-    if(bd)add(2,(y.label||'Payment')+': '+money(y.amount)+' differs from the agreed amount ('+bd.pct+'% = '+money(bd.amount)+')',0,'m'+y.id,7);
+    if(bd&&(bd.count<2||bd.first))add(2,bd.count>1?(TNAME[y.type]||'Payment')+' payments total '+money(bd.sum)+' but the agreed amount is '+money(bd.amount)+' ('+bd.pct+'%), '+(bd.left>0?money(bd.left)+' remaining':money(-bd.left)+' over'):(y.label||'Payment')+': '+money(y.amount)+' differs from the agreed amount ('+bd.pct+'% = '+money(bd.amount)+')',0,'m'+y.id,7);
     if(y.paid||!y.due)return;const d=diff(y.due),n=(y.label||'Payment')+': '+money(y.amount);
     if(d<0)add(2,n+' overdue by '+(-d)+' days',d,y.id,7);
     else if(d<=3)add(1,n+' due '+rel(y.due),d,y.id,7);
@@ -402,13 +415,13 @@ function b3(p,al){
 }
 function b4(p,al){return subList(p,al,'submittals','s','add-s','del-s')}
 function b5(p){
-  const o=p.po,sum=num(o.adv)+num(o.bd)+num(o.ad);
+  const o=p.po,sum=num(o.adv)+num(o.bd)+num(o.ad)+num(o.atc);
   let h=seg('po','received',o.received,[['0','Not received yet','m'],['1','PO received','g']],null,true);
   if(o.received){
     h+='<div class="grid2">'+lab('PO number',inp('po','number',o.number))+lab('PO date',inp('po','date',o.date,{type:'date'}))+'</div>'
       +'<div class="fld">PO value'+inp('po','value',o.value,{type:'number'})+'</div>'
       +'<div class="fld" style="margin-top:14px;font-weight:600;color:var(--ink)">Payment terms in the PO (%)</div>'
-      +'<div class="grid3">'+lab('Advance %',inp('po','adv',o.adv,{type:'number'}))+lab('Before delivery %',inp('po','bd',o.bd,{type:'number'}))+lab('After delivery %',inp('po','ad',o.ad,{type:'number'}))+'</div>'
+      +'<div class="grid2">'+lab('Advance %',inp('po','adv',o.adv,{type:'number'}))+lab('Before delivery %',inp('po','bd',o.bd,{type:'number'}))+lab('After delivery %',inp('po','ad',o.ad,{type:'number'}))+lab('After T&C %',inp('po','atc',o.atc,{type:'number'}))+'</div>'
       +(sum>0&&Math.round(sum*100)/100!==100?'<div class="hint s1">Percentages add up to '+sum+'% instead of 100%</div>':'')
       +'<div class="fld" style="margin-top:14px">Warranty'+inp('po','warranty',o.warranty,{ph:'e.g. 1 year from handover'})+'</div>'
       +'<div class="fld">Note on terms (optional)'+inp('po','terms',o.terms,{ph:'Anything else in the PO'})+'</div>';
@@ -434,15 +447,15 @@ function b6(p,al){
 }
 function b7(p,al){
   const ps=payStats(p),o=p.po;
-  const agreed=[['adv','Advance'],['bd','Before delivery'],['ad','After delivery']].filter(t=>num(o[t[0]])>0).map(t=>t[1]+' '+num(o[t[0]])+'%'+(ps.base>0?' = '+money(Math.round(ps.base*num(o[t[0]])/100)):'')).join(' · ');
+  const agreed=[['adv','Advance'],['bd','Before delivery'],['ad','After delivery'],['atc','After T&C']].filter(t=>num(o[t[0]])>0).map(t=>t[1]+' '+num(o[t[0]])+'%'+(ps.base>0?' = '+money(Math.round(ps.base*num(o[t[0]])/100)):'')).join(' · ');
   let h='<div class="hint" style="margin:0 0 8px">'+(agreed?'Agreed in the PO: '+esc(agreed):'Enter the payment terms percentages in the PO stage so the app can check payments.')+'</div>';
   h+='<div class="money"><div><span>Project value</span><b>'+money(ps.base)+'</b></div><div><span>Paid ('+ps.pct+'%)</span><b style="color:var(--ok)">'+money(ps.paid)+'</b></div><div><span>Remaining</span><b>'+money(ps.left)+'</b></div></div><div class="bar" style="margin:0 0 12px"><i style="width:'+ps.pct+'%"></i></div>';
   p.pays.forEach(y=>{
-    const m=al.find(a=>a.ref===y.id),bad=payBad(p,y);
-    h+='<div class="row-card '+(bad?'bad':(y.paid?'done':(m?'s'+m.sev:'')))+'"><div class="rc-top">'+inp('y','label',y.label,{id:y.id,cls:'grow',aria:'Payment name'})+inp('y','amount',y.amount,{id:y.id,type:'number',cls:'amt'+(bad?' bad':''),ph:'Amount',aria:'Amount'})+delBtn('del-pay',y.id,'Delete payment')+'</div>'
-      +seg('y','type',y.type,[['adv','Advance',''],['bd','Before delivery',''],['ad','After delivery',''],['other','Other','m']],y.id)
+    const m=al.find(a=>a.ref===y.id),bad=payBad(p,y),ok=payOk(p,y);
+    h+='<div class="row-card '+(bad?'bad':(ok?'ok':(y.paid?'done':(m?'s'+m.sev:''))))+'"><div class="rc-top">'+inp('y','label',y.label,{id:y.id,cls:'grow',aria:'Payment name'})+inp('y','amount',y.amount,{id:y.id,type:'number',cls:'amt'+(bad?' bad':''),ph:'Amount',aria:'Amount'})+delBtn('del-pay',y.id,'Delete payment')+'</div>'
+      +seg('y','type',y.type,[['adv','Advance',''],['bd','Before delivery',''],['ad','After delivery',''],['atc','After T&C',''],['other','Other','m']],y.id)
       +'<div class="dates">'+lab('Due date',inp('y','due',y.due,{id:y.id,type:'date'}))+'<button class="btn small '+(y.paid?'ok':'ghost')+'" data-act="pay-toggle" data-id="'+y.id+'">'+(y.paid?'Client paid ✓':'Client paid?')+'</button></div>'
-      +(bad?'<div class="hint s2">⚠ Amount differs from the agreed one. Expected '+money(bad.amount)+' ('+bad.pct+'% of project value)</div>':'')
+      +(bad?'<div class="hint s2">⚠ '+(bad.count>1?(TNAME[y.type]||'Payments')+' payments total '+money(bad.sum)+', agreed '+money(bad.amount)+' ('+bad.pct+'%). '+(bad.left>0?money(bad.left)+' remaining':money(-bad.left)+' over'):'Amount differs from the agreed one. Expected '+money(bad.amount)+' ('+bad.pct+'% of project value)'+(bad.left>0?' · '+money(bad.left)+' remaining':''))+'</div>':(ok?'<div class="hint s0" style="color:var(--ok);font-weight:600">✓ '+(ok.count>1?(TNAME[y.type]||'Payments')+' payments total '+money(ok.sum)+' = agreed '+money(ok.amount)+' ('+ok.pct+'%)':'Matches the agreed amount ('+ok.pct+'%)')+'</div>':''))
       +hintTxt(m,y.paid&&y.paidOn?'Paid on '+fmt(y.paidOn)+(ps.base>0?' · '+Math.round(num(y.amount)/ps.base*100)+'% of project value':''):'')+'</div>';
   });
   return h+'<button class="btn ghost" data-act="add-pay">+ Add payment</button>';
@@ -576,7 +589,7 @@ function itemForm(){
   });
 }
 function payForm(){
-  openModal('New payment',fl('Payment type','<select class="in" id="f-type"><option value="adv">Advance</option><option value="bd">Before delivery</option><option value="ad">After delivery</option><option value="other">Other</option></select>')
+  openModal('New payment',fl('Payment type','<select class="in" id="f-type"><option value="adv">Advance</option><option value="bd">Before delivery</option><option value="ad">After delivery</option><option value="atc">After T&C</option><option value="other">Other</option></select>')
     +fl('Payment name (optional)','<input class="in" id="f-label">')
     +'<div class="grid2"><label>Amount<input class="in" id="f-amt" type="number" inputmode="decimal"></label><label>Due date<input class="in" type="date" id="f-due"></label></div>'
     +'<div class="hint">If you leave the amount empty, it is calculated from the agreed percentage in the PO.</div>','Add',()=>{
@@ -595,7 +608,7 @@ function summaryText(p){
   p.quotes.forEach((q,i)=>L.push('   - #'+(i+1)+' ('+fmt(q.date)+'): price '+money(q.price)+' - profit '+num(q.profitPct)+'% = '+money(profitOf(q))+(q.final?' [approved]':'')));
   L.push('4) Submittals: '+(p.submittals.length?'Submitted '+p.submittals.length+' time':'Not submitted yet'));
   p.submittals.forEach((s,i)=>L.push('   - #'+(i+1)+' ('+fmt(s.date)+'): '+(s.status==='pending'?'Waiting for reply'+(s.due?' - expected '+fmt(s.due):''):'Reply received'+(s.code?' Code '+s.code:''))));
-  L.push('5) PO: '+(p.po.received?'Received'+(p.po.number?' '+p.po.number:'')+(num(p.po.value)>0?' valued at '+money(p.po.value):'')+(' - Payment terms: Advance '+num(p.po.adv)+'% / Before delivery '+num(p.po.bd)+'% / After delivery '+num(p.po.ad)+'%'+(p.po.terms?' ('+p.po.terms+')':'')):'Not received yet'));
+  L.push('5) PO: '+(p.po.received?'Received'+(p.po.number?' '+p.po.number:'')+(num(p.po.value)>0?' valued at '+money(p.po.value):'')+(' - Payment terms: Advance '+num(p.po.adv)+'% / Before delivery '+num(p.po.bd)+'% / After delivery '+num(p.po.ad)+'%'+(num(p.po.atc)>0?' / After T&C '+num(p.po.atc)+'%':'')+(p.po.terms?' ('+p.po.terms+')':'')):'Not received yet'));
   if(p.po.received&&p.po.warranty)L.push('   Warranty: '+p.po.warranty);
   L.push('6) Materials ('+p.items.filter(itemDone).length+' of '+p.items.length+' delivered):');
   p.items.forEach(i=>{
@@ -736,14 +749,14 @@ function projectBlocks(p){
   pdSec(4,TITLES[4],chip(info[4].kind,info[4].text),p.submittals.length?'':'<div class="pd-mu">Not submitted yet</div>',['#','Date submitted','Expected reply','Status','Reply','Reply date','Note'],subRows(p.submittals),10).forEach(x=>B.push(x));
   // 5
   const o=p.po;
-  B.push('<div class="pd-sec"><div class="pd-st"><span class="pd-n">5</span><b>'+TITLES[5]+'</b>'+chip(info[5].kind,info[5].text)+'</div>'+(o.received?pdKV([['PO number',esc(o.number||'—')],['PO date',fmtY(o.date)],['PO value',numC(o.value)],['Payment terms','Advance '+num(o.adv)+'% · Before delivery '+num(o.bd)+'% · After delivery '+num(o.ad)+'%'],['Warranty',esc(o.warranty||'—')],['Notes',esc(o.terms||'—')]]):'<div class="pd-mu">Not received yet</div>')+'</div>');
+  B.push('<div class="pd-sec"><div class="pd-st"><span class="pd-n">5</span><b>'+TITLES[5]+'</b>'+chip(info[5].kind,info[5].text)+'</div>'+(o.received?pdKV([['PO number',esc(o.number||'—')],['PO date',fmtY(o.date)],['PO value',numC(o.value)],['Payment terms','Advance '+num(o.adv)+'% · Before delivery '+num(o.bd)+'% · After delivery '+num(o.ad)+'%'+(num(o.atc)>0?' · After T&C '+num(o.atc)+'%':'')],['Warranty',esc(o.warranty||'—')],['Notes',esc(o.terms||'—')]]):'<div class="pd-mu">Not received yet</div>')+'</div>');
   // 6
   pdSec(6,TITLES[6],chip(info[6].kind,info[6].text),p.items.length?'':'<div class="pd-mu">No items recorded yet</div>',['Item','Quantity','Source','Required on site','Factory delivers','Delivered qty','Delivery status'],p.items.map(it=>({cls:itemDone(it)?'rd':'',c:[esc(it.name),numC(it.qty)+' '+esc(it.unit||''),SRC(it),fmtY(it.req),it.source==='stock'?'—':(it.ordered?fmtY(it.eta):'Not ordered'),numC(it.got)+' (remaining '+numC(Math.max(num(it.qty)-num(it.got),0))+')',chip(STL[it.st][0],STL[it.st][1])]})),10).forEach(x=>B.push(x));
   // 7
-  const agreed=[['adv','Advance'],['bd','Before delivery'],['ad','After delivery']].filter(t=>num(o[t[0]])>0).map(t=>t[1]+' '+num(o[t[0]])+'%').join(' · ');
+  const agreed=[['adv','Advance'],['bd','Before delivery'],['ad','After delivery'],['atc','After T&C']].filter(t=>num(o[t[0]])>0).map(t=>t[1]+' '+num(o[t[0]])+'%').join(' · ');
   pdSec(7,TITLES[7],chip(info[7].kind,info[7].text),'<div class="pd-mu" style="margin-bottom:6px">'+(agreed?'Agreed: '+esc(agreed):'Payment terms percentages not set')+'</div>',['Payment','Type','Amount','Agreed','Due','Status'],p.pays.map(y=>{
-    const e=payExpected(p,y),bad=payBad(p,y);
-    return {cls:bad?'ro':(y.paid?'rd':''),c:[esc(y.label),TNAME[y.type]||'—','<span'+(bad?' class="pd-red"':'')+'>'+numC(y.amount)+'</span>',e?numC(e.amount)+' (<span dir="ltr">'+e.pct+'%</span>)':'—',fmtY(y.due),y.paid?chip('done','Paid on '+fmtY(y.paidOn)):chip('late','Pending')]};
+    const e=payExpected(p,y),bad=payBad(p,y),ok=payOk(p,y);
+    return {cls:bad?'ro':(ok||y.paid?'rd':''),c:[esc(y.label),TNAME[y.type]||'—','<span'+(bad?' class="pd-red"':'')+'>'+numC(y.amount)+'</span>',e?numC(e.amount)+' (<span dir="ltr">'+e.pct+'%</span>)':'—',fmtY(y.due),y.paid?chip('done','Paid on '+fmtY(y.paidOn)):chip('late','Pending')]};
   }),10).forEach(x=>B.push(x));
   // 8
   const left=p.items.filter(x=>!itemDone(x));
